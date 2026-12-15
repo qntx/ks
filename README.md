@@ -1,3 +1,5 @@
+<!-- markdownlint-disable MD033 MD041 -->
+
 # ks
 
 Personal local secret vault in Rust: per-entry age-encrypted files you can sync with git and always recover with the official age CLI, as a library and the `ks` CLI.
