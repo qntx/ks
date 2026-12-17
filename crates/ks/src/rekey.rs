@@ -151,6 +151,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     #![allow(
+        deprecated,
         clippy::expect_used,
         clippy::unwrap_used,
         clippy::panic,
@@ -160,7 +161,7 @@ mod tests {
         clippy::indexing_slicing,
         clippy::needless_collect,
         clippy::doc_markdown,
-        reason = "test harness: panicking fixtures, terse assertions and indexing are intentional"
+        reason = "test harness: panicking fixtures, terse assertions, indexing and legacy X25519 recipients are intentional"
     )]
 
     use std::io::Read as _;

@@ -4,6 +4,7 @@
 //! rekey, the rollback path, and resume via the library tests.
 
 #![allow(
+    deprecated,
     unused_crate_dependencies,
     clippy::tests_outside_test_module,
     clippy::expect_used,
@@ -18,7 +19,7 @@
     clippy::assert_is_empty,
     clippy::string_lit_as_bytes,
     clippy::cognitive_complexity,
-    reason = "integration test harness: panicking fixtures and terse assertions are intentional"
+    reason = "integration test harness: panicking fixtures, terse assertions and legacy X25519 recipients are intentional"
 )]
 
 use std::io::Write as _;

@@ -2,6 +2,7 @@
 //! hostile files, concurrency, and the R-never-on-disk invariant.
 
 #![allow(
+    deprecated,
     unused_crate_dependencies,
     clippy::tests_outside_test_module,
     clippy::expect_used,
@@ -15,7 +16,7 @@
     clippy::needless_collect,
     clippy::assert_is_empty,
     clippy::cast_possible_truncation,
-    reason = "integration test harness: panicking on fixture setup, terse assertions and indexing are intentional"
+    reason = "integration test harness: panicking on fixture setup, terse assertions, indexing and legacy X25519 recipients are intentional"
 )]
 
 use std::io::Write as _;

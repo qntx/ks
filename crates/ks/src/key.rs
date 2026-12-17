@@ -1,5 +1,10 @@
 //! The vault key `K` and its recipient `R` (in memory only).
 
+#![allow(
+    deprecated,
+    reason = "the vault format intentionally uses classic X25519 age recipients for compatibility"
+)]
+
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
