@@ -64,6 +64,10 @@ whose identity's current key is a legacy X25519 one refuses every other
 read, and `rekey` re-encrypts it — a fresh pq current identity, every
 entry re-wrapped to `mlkem768x25519` — in one operation. A mixed vault
 only ever exists while a rekey is in flight and resumes on the next run.
+Upgrade `ks` on every device first, migrate on one of them, then
+`ks sync` — an older `ks` elsewhere can still write X25519 entries,
+which the migrated vault then refuses (see
+[recovery](./recovery#orphan-entries-after-a-rotation)).
 
 Rekey protects only data written afterwards —
 secrets it already saw must be rotated at their source.

@@ -30,6 +30,19 @@ impl age::Identity for VaultIdentity {
     }
 }
 
+/// `true` when `keys` is one of the identity-set shapes `ks` writes:
+/// `[pq]`, `[x]`, `[pq,pq]`, `[pq,x]`, `[x,x]` and `[pq,x,x]` (a
+/// migration running over an interrupted legacy rotation).
+fn is_vault_shape(keys: &[VaultIdentity]) -> bool {
+    let is_pq = |key: &VaultIdentity| matches!(key, VaultIdentity::Pq(_));
+    match keys {
+        [_] => true,
+        [a, b] => is_pq(a) || !is_pq(b),
+        [a, b, c] => is_pq(a) && !is_pq(b) && !is_pq(c),
+        _ => false,
+    }
+}
+
 /// The vault key: 1–3 `age` identities (two during rotation, three only
 /// while a `ks rekey` migration runs over an interrupted legacy rotation),
 /// current first.
@@ -50,11 +63,12 @@ impl LocalKey {
 
     /// Parses an `age` identity file: `#` comments and blank lines are
     /// ignored, every other line must be a pq or (pre-migration) X25519
-    /// identity; 1–3 keys.
+    /// identity, and the set must match a shape `ks` writes (see
+    /// [`is_vault_shape`]).
     ///
     /// # Errors
     ///
-    /// [`Error::Corrupt`] on bad lines or the wrong key count.
+    /// [`Error::Corrupt`] on bad lines or an unsupported identity set.
     pub(crate) fn from_identity_text(text: &SecretString) -> Result<Self> {
         if text.expose_secret().contains('\r') {
             return Err(Error::Corrupt {
@@ -79,10 +93,10 @@ impl LocalKey {
             };
             keys.push(identity);
         }
-        if keys.is_empty() || keys.len() > 3 {
+        if !is_vault_shape(&keys) {
             return Err(Error::Corrupt {
                 path: "identity file".into(),
-                reason: "must contain one to three identities",
+                reason: "unsupported identity set",
             });
         }
         Ok(Self {
@@ -103,9 +117,9 @@ impl LocalKey {
         matches!(self.keys.first(), Some(VaultIdentity::X25519(_)))
     }
 
-    /// A two-key key `[K', self's K]` with a fresh current post-quantum
-    /// identity — the identity file's mid-rotation form. Consumes `self`
-    /// (which must hold a single key).
+    /// Prepends a fresh current post-quantum identity — the identity
+    /// file's mid-rotation form (`[pq,x,x]` when a migration runs over an
+    /// interrupted legacy rotation). Consumes `self`.
     pub(crate) fn with_new_current(self) -> Self {
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
         keys.push(VaultIdentity::Pq(age::pq::Identity::generate()));
@@ -118,23 +132,14 @@ impl LocalKey {
 
     /// Ensures a pq current identity for a resumed rotation: prepends a
     /// fresh pq identity when the current one is legacy and reports whether
-    /// the set changed.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Corrupt`] when a legacy-current key set already holds three
-    /// identities — a crafted state `ks` never writes.
-    pub(crate) fn with_pq_current(self) -> Result<(Self, bool)> {
-        if !self.is_legacy() {
-            return Ok((self, false));
+    /// the set changed. Legacy-current sets hold at most two keys, so the
+    /// result is never larger than the `3` a migration needs.
+    pub(crate) fn with_pq_current(self) -> (Self, bool) {
+        if self.is_legacy() {
+            (self.with_new_current(), true)
+        } else {
+            (self, false)
         }
-        if self.keys.len() >= 3 {
-            return Err(Error::Corrupt {
-                path: "identity file".into(),
-                reason: "unsupported legacy key set",
-            });
-        }
-        Ok((self.with_new_current(), true))
     }
 
     /// The current identity alone — the identity file's post-rotation form.
@@ -151,7 +156,10 @@ impl LocalKey {
     /// Serializes as an `age` identity file (`# ks vault key` header).
     #[must_use]
     pub(crate) fn to_identity_text(&self) -> SecretString {
-        let mut out = String::with_capacity(16 + 65 * self.keys.len());
+        // The header is 15 bytes and a pq identity line is 77 + `\n` (an
+        // X25519 line is shorter): reserving the real maximum keeps secret
+        // lines out of a buffer freed by reallocation.
+        let mut out = String::with_capacity(16 + 78 * self.keys.len());
         out.push_str("# ks vault key\n");
         for key in &self.keys {
             let line = match key {
@@ -264,7 +272,7 @@ mod tests {
         for (text, ok) in [
             (format!("# c\n\n{line}\n"), true),
             (format!("{line}\n{legacy}\n"), true),
-            (format!("{line}\n{line}\n{line}\n"), true),
+            (format!("{line}\n{line}\n{line}\n"), false),
             (format!("{line}\n{line}\n{line}\n{line}\n"), false),
             (String::from("# only comments\n\n"), false),
             (String::from("not-a-key\n"), false),
@@ -272,6 +280,58 @@ mod tests {
             let is_ok = LocalKey::from_identity_text(&SecretString::from(text.clone())).is_ok();
             assert_eq!(is_ok, ok, "{text:?}");
         }
+    }
+
+    #[test]
+    fn identity_shape_validation() {
+        let pq = || {
+            age::pq::Identity::generate()
+                .to_string()
+                .expose_secret()
+                .to_owned()
+        };
+        let x = || {
+            age::x25519::Identity::generate()
+                .to_string()
+                .expose_secret()
+                .to_owned()
+        };
+        // every shape ks writes parses
+        for keys in [
+            vec![pq()],
+            vec![x()],
+            vec![pq(), pq()],
+            vec![pq(), x()],
+            vec![x(), x()],
+            vec![pq(), x(), x()],
+        ] {
+            let text = SecretString::from(keys.join("\n"));
+            assert!(LocalKey::from_identity_text(&text).is_ok());
+        }
+        // every other order, type mix or count is corrupt
+        for keys in [
+            vec![x(), pq()],
+            vec![x(), x(), pq()],
+            vec![x(), pq(), x()],
+            vec![x(), pq(), pq()],
+            vec![x(), x(), x()],
+            vec![pq(), x(), pq()],
+            vec![pq(), pq(), x()],
+            vec![pq(), pq(), pq()],
+            vec![pq(), pq(), pq(), pq()],
+        ] {
+            let text = SecretString::from(keys.join("\n"));
+            assert!(LocalKey::from_identity_text(&text).is_err());
+        }
+    }
+
+    #[test]
+    fn identity_text_within_reserved_capacity() {
+        // The largest possible set fits the reservation, so no secret line
+        // lands in a buffer freed by reallocation.
+        let key = LocalKey::generate().with_new_current().with_new_current();
+        assert_eq!(key.key_count(), 3);
+        assert!(key.to_identity_text().expose_secret().len() <= 16 + 78 * 3);
     }
 
     #[test]

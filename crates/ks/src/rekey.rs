@@ -135,7 +135,7 @@ impl Vault {
             // write format is always post-quantum. A fresh run always
             // prepends a new pq current.
             let (working, rewrite) = if resumed {
-                key.with_pq_current()?
+                key.with_pq_current()
             } else {
                 (key.with_new_current(), true)
             };
@@ -190,6 +190,7 @@ mod tests {
     use crate::passphrase::{open_identity, seal_identity};
     use crate::vault::{CHECK_FILE, decrypt_entry, hex_sha256};
     use crate::{Entry, LocalKey, Name};
+    use age_core::format::FileKey;
 
     const PASS: &str = "correct horse battery staple fixture";
     const NEW_PASS: &str = "a completely different new passphrase";
@@ -236,8 +237,7 @@ mod tests {
         for n in names {
             let bytes = std::fs::read(n.path_in(v.root())).unwrap();
             let entry_decryptor = age::Decryptor::new_buffered(&bytes[..]).unwrap();
-            let refs: Vec<&dyn age::Identity> =
-                keys.iter().map(AsRef::as_ref).collect();
+            let refs: Vec<&dyn age::Identity> = keys.iter().map(AsRef::as_ref).collect();
             entry_decryptor.decrypt(refs.into_iter()).unwrap();
         }
     }
@@ -620,6 +620,18 @@ mod tests {
         assert!(session.vault().verify_check(&new_key));
     }
 
+    /// Seals `text` as the vault's identity file under `pass` — the state
+    /// a crash mid-rotation leaves behind — and returns the parsed key.
+    /// The on-disk check file (if any) is untouched, so callers control
+    /// which half of the extended write happened.
+    fn seed_identity(v: &Vault, text: &SecretString, pass: &str) -> LocalKey {
+        let key = LocalKey::from_identity_text(text).unwrap();
+        let sealed = seal_identity(&key, &SecretString::from(pass)).unwrap();
+        v.atomic_write(&v.root().join(IDENTITY_FILE), &sealed)
+            .unwrap();
+        key
+    }
+
     #[test]
     fn crafted_three_key_legacy_set_refused() {
         let line = || {
@@ -629,7 +641,153 @@ mod tests {
                 .to_owned()
         };
         let text = SecretString::from(format!("{}\n{}\n{}", line(), line(), line()));
-        let key = LocalKey::from_identity_text(&text).unwrap();
-        assert!(key.with_pq_current().is_err());
+        assert!(LocalKey::from_identity_text(&text).is_err());
+    }
+
+    #[test]
+    fn legacy_migration_resumes_from_pq_x() {
+        // Crash after the extended identity write of a fresh legacy
+        // migration: `[pq,x]` sealed, the legacy check untouched, one
+        // entry already re-encrypted and the other still X25519.
+        let (_d, session) = vault();
+        let x = age::x25519::Identity::generate();
+        let x_line = x.to_string().expose_secret().to_owned();
+        let names = legacy_vault(session.vault(), &[x], PASS);
+        let pq = age::pq::Identity::generate();
+        let key = seed_identity(
+            session.vault(),
+            &SecretString::from(format!(
+                "# ks vault key\n{}\n{x_line}\n",
+                pq.to_string().expose_secret()
+            )),
+            PASS,
+        );
+        let path = names[0].path_in(session.vault().root());
+        let bytes = std::fs::read(&path).unwrap();
+        let entry = decrypt_entry_rekey(&key, &bytes, &names[0], &path).unwrap();
+        let rewritten = encrypt_to(&key, entry.encode(&names[0])).unwrap();
+        session.vault().atomic_write(&path, &rewritten).unwrap();
+        let report = session
+            .vault()
+            .rekey(&SecretString::from(PASS), &|| {
+                unreachable!("resume keeps the stored passphrase")
+            })
+            .unwrap();
+        assert!(report.resumed);
+        let new_key = on_disk_key(session.vault(), PASS);
+        assert_eq!(new_key.key_count(), 1);
+        assert!(!new_key.is_legacy());
+        assert_pq_files(session.vault(), &names);
+        assert!(key_reads_all(session.vault(), &new_key, &names));
+        assert!(session.vault().verify_check(&new_key));
+    }
+
+    #[test]
+    fn legacy_migration_resumes_from_pq_x_x() {
+        // Crash after the extended identity write over an interrupted
+        // legacy rotation: `[pq,x1,x2]` sealed, the legacy check
+        // untouched, entries still split across the two X25519 keys.
+        let (_d, session) = vault();
+        let x1 = age::x25519::Identity::generate();
+        let x2 = age::x25519::Identity::generate();
+        let x1_line = x1.to_string().expose_secret().to_owned();
+        let x2_line = x2.to_string().expose_secret().to_owned();
+        let names = legacy_vault(session.vault(), &[x1, x2], PASS);
+        let pq = age::pq::Identity::generate();
+        let key = seed_identity(
+            session.vault(),
+            &SecretString::from(format!(
+                "# ks vault key\n{}\n{x1_line}\n{x2_line}\n",
+                pq.to_string().expose_secret()
+            )),
+            PASS,
+        );
+        assert_eq!(key.key_count(), 3);
+        let report = session
+            .vault()
+            .rekey(&SecretString::from(PASS), &|| {
+                unreachable!("resume keeps the stored passphrase")
+            })
+            .unwrap();
+        assert!(report.resumed);
+        let new_key = on_disk_key(session.vault(), PASS);
+        assert_eq!(new_key.key_count(), 1);
+        assert!(!new_key.is_legacy());
+        assert_pq_files(session.vault(), &names);
+        assert!(key_reads_all(session.vault(), &new_key, &names));
+        assert!(session.vault().verify_check(&new_key));
+    }
+
+    #[test]
+    fn mid_migration_session_refuses_legacy_entries() {
+        // `[pq,x]` with a pq check (the post-extended-write crash state)
+        // unlocks normally; an entry not yet re-encrypted is refused and
+        // the error carries no secret material.
+        let (_d, session) = vault();
+        let x = age::x25519::Identity::generate();
+        let secret = "fixture-secret-value";
+        let n = name("a/b");
+        let entry = Entry::text(Zeroizing::new(secret.to_owned())).unwrap();
+        session
+            .vault()
+            .atomic_write(
+                &n.path_in(session.vault().root()),
+                &encrypt_to_x25519(&x.to_public(), entry.encode(&n).as_slice()),
+            )
+            .unwrap();
+        let pq = age::pq::Identity::generate();
+        let key = seed_identity(
+            session.vault(),
+            &SecretString::from(format!(
+                "# ks vault key\n{}\n{}\n",
+                pq.to_string().expose_secret(),
+                x.to_string().expose_secret()
+            )),
+            PASS,
+        );
+        session.vault().write_check(&key).unwrap();
+        let s = session
+            .vault()
+            .unlock_passphrase(&|| Ok(SecretString::from(PASS)))
+            .unwrap();
+        let e = s.get(&n).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("legacy X25519"), "{msg}");
+        assert!(!msg.contains(secret), "{msg}");
+    }
+
+    #[test]
+    fn legacy_rekey_wrong_passphrase_writes_nothing() {
+        let (_d, session) = vault();
+        let identities = vec![age::x25519::Identity::generate()];
+        legacy_vault(session.vault(), &identities, PASS);
+        let before = std::fs::read(session.vault().root().join(IDENTITY_FILE)).unwrap();
+        let e = session
+            .vault()
+            .rekey(&SecretString::from("not the passphrase"), &|| {
+                Ok(SecretString::from(NEW_PASS))
+            })
+            .unwrap_err();
+        assert!(matches!(e, Error::WrongPassphrase), "{e}");
+        assert_eq!(
+            before,
+            std::fs::read(session.vault().root().join(IDENTITY_FILE)).unwrap()
+        );
+    }
+
+    #[test]
+    fn legacy_key_never_yields_a_writable_session() {
+        // Device and agent probes gate on `verify_check`: a legacy
+        // vault's X25519 check never verifies, and even with the key in
+        // hand wrapping fails closed — nothing writes the obsolete
+        // format.
+        let (_d, session) = vault();
+        let identities = vec![age::x25519::Identity::generate()];
+        legacy_vault(session.vault(), &identities, PASS);
+        let key = on_disk_key(session.vault(), PASS);
+        assert!(key.is_legacy());
+        assert!(!session.vault().verify_check(&key));
+        let file_key = FileKey::new(Box::new(rand::random()));
+        assert!(age::Recipient::wrap_file_key(&key, &file_key).is_err());
     }
 }
