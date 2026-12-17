@@ -31,8 +31,8 @@ tauri-specta                 = { version = "=2.0.0-rc.26", features = ["derive",
 specta                       = "=2.0.0-rc.26"
 specta-typescript            = "=0.0.13"
 
-age                          = { version = "0.12.1", features = ["plugin"] }
-age-core                     = "0.12.0"
+age                          = { version = "0.13.0", features = ["plugin"] }
+age-core                     = "0.13.0"
 sha2                         = "0.11.1"
 zxcvbn                       = "3.1.1"
 tempfile                     = "3.27.0"
