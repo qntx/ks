@@ -19,8 +19,13 @@ impl LocalKey {
     /// Generates a fresh single-key vault key.
     #[must_use]
     pub fn generate() -> Self {
+        #[expect(
+            deprecated,
+            reason = "vault format invariant: every entry file has exactly one X25519 recipient stanza"
+        )]
+        let identity = age::x25519::Identity::generate();
         Self {
-            keys: vec![age::x25519::Identity::generate()],
+            keys: vec![identity],
             label: new_label(),
         }
     }
@@ -72,7 +77,12 @@ impl LocalKey {
     /// a single key).
     pub(crate) fn with_new_current(self) -> Self {
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
-        keys.push(age::x25519::Identity::generate());
+        #[expect(
+            deprecated,
+            reason = "vault format invariant: every entry file has exactly one X25519 recipient stanza"
+        )]
+        let current = age::x25519::Identity::generate();
+        keys.push(current);
         keys.extend(self.keys);
         Self {
             keys,
@@ -122,6 +132,10 @@ impl age::Identity for LocalKey {
 }
 
 impl age::Recipient for LocalKey {
+    #[allow(
+        deprecated,
+        reason = "vault format invariant: every entry file has exactly one X25519 recipient stanza"
+    )]
     fn wrap_file_key(
         &self,
         file_key: &FileKey,
@@ -191,6 +205,10 @@ mod tests {
     #[test]
     fn encryptor_rejects_second_recipient() {
         let key = LocalKey::generate();
+        #[expect(
+            deprecated,
+            reason = "vault format invariant: every entry file has exactly one X25519 recipient stanza"
+        )]
         let other = age::x25519::Identity::generate().to_public();
         let key_ref: &dyn age::Recipient = &key;
         let other_ref: &dyn age::Recipient = &other;

@@ -82,6 +82,7 @@ pub(crate) fn check_single_x25519(bytes: &[u8], path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #![allow(
+        deprecated,
         clippy::expect_used,
         clippy::unwrap_used,
         clippy::panic,
@@ -91,7 +92,7 @@ mod tests {
         clippy::shadow_unrelated,
         clippy::indexing_slicing,
         clippy::needless_collect,
-        reason = "unit tests may panic on fixture setup and use terse assertions"
+        reason = "unit tests may panic on fixture setup, use terse assertions and generate legacy X25519 recipients"
     )]
     use super::*;
 
