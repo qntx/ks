@@ -31,7 +31,10 @@ tauri-specta                 = { version = "=2.0.0-rc.26", features = ["derive",
 specta                       = "=2.0.0-rc.26"
 specta-typescript            = "=0.0.13"
 
-age                          = { version = "0.13.0", features = ["plugin"] }
+# legacy-decrypt only: pre-migration X25519 files still decrypt as `ks rekey`
+# input, but the `legacy` feature (X25519 key generation + encryption) stays
+# off — no code path can write the obsolete format.
+age                          = { version = "0.13.0", default-features = false, features = ["legacy-decrypt", "plugin"] }
 age-core                     = "0.13.0"
 sha2                         = "0.11.1"
 zxcvbn                       = "3.1.1"

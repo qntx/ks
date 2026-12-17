@@ -1,9 +1,12 @@
 //! `ks` — a personal local secret vault with an age-compatible on-disk format.
 //!
-//! Every entry is a standard `age` file with exactly one X25519 recipient
-//! stanza, encrypted to the recipient `R` of the vault key `K`. `R` exists
-//! only in memory: files are unforgeable without it (single-recipient
-//! authentication), and it is never written to disk, printed, or transmitted.
+//! Every entry is a standard `age` file with exactly one `mlkem768x25519`
+//! (hybrid ML-KEM-768 + X25519) recipient stanza, encrypted to the
+//! recipient `R` of the vault key `K`. `R` exists only in memory: files
+//! are unforgeable without it (single-recipient authentication), and it is
+//! never written to disk, printed, or transmitted. Vaults written before
+//! the post-quantum cutover (single `X25519` stanza) are read by `ks rekey`
+//! only, which re-encrypts them to the current format.
 //!
 //! Vault layout (see `design/format.mdx`):
 //! - `.identity.age` — `K` as an `age` identity file, `age` scrypt-encrypted

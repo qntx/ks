@@ -47,8 +47,8 @@ fn vault_age_recover_with_age_only() {
     let mut identity_text = String::new();
     reader.read_to_string(&mut identity_text).unwrap();
 
-    // 2. Parse the identity file: ignore comments/blanks, X25519 per line.
-    let keys: Vec<age::x25519::Identity> = identity_text
+    // 2. Parse the identity file: ignore comments/blanks, pq per line.
+    let keys: Vec<age::pq::Identity> = identity_text
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| l.parse().unwrap())
@@ -63,8 +63,6 @@ fn vault_age_recover_with_age_only() {
         let decryptor = age::Decryptor::new_buffered(&bytes[..]).unwrap();
         let key_refs: Vec<&dyn age::Identity> = keys
             .iter()
-            .collect::<Vec<&age::x25519::Identity>>()
-            .into_iter()
             .map(|k| {
                 let r: &dyn age::Identity = k;
                 r

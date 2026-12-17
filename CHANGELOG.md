@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **breaking**: vault entries are now post-quantum `mlkem768x25519`
+  (hybrid ML-KEM-768 + X25519) `age::pq` files. `ks rekey` migrates a
+  legacy single-`X25519` vault in one explicit run; until then the vault
+  refuses to unlock. Recovery via `age -d -i` needs `age` ≥ 1.4.0.
 - `ks lock` returns only after the session agent has exited, and
   `ks status` shows unbounded agent timers as `no limit`
 - Linux binaries now run on glibc 2.28+ (RHEL 8 and its rebuilds, Debian 10,

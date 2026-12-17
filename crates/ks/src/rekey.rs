@@ -1,24 +1,31 @@
-//! Key rotation (`ks rekey`) — the vault's only revocation measure.
+//! Key rotation (`ks rekey`) — the vault's only revocation measure and the
+//! migration path from the legacy X25519 format to `mlkem768x25519`.
 //!
 //! The identity file carries two keys `[K', K]` between the first write and
-//! the final single-key write: at every moment every file decrypts with the
-//! identities in the file, so `age -d -i` keeps working mid-rotation and a
-//! rerun simply resumes. The passphrase must change — a lost device keeps
-//! its git credentials and could open a new identity sealed with the old
-//! passphrase.
+//! the final single-key write — three while a migration runs over an
+//! interrupted legacy rotation: at every moment every file decrypts with
+//! the identities in the file, so `age -d -i` keeps working mid-rotation
+//! and a rerun simply resumes. The passphrase must change on a fresh run —
+//! a lost device keeps its git credentials and could open a new identity
+//! sealed with the old passphrase.
+//!
+//! Legacy single-`X25519` entry files are accepted as input only: a legacy
+//! current identity gains a fresh pq current, every entry is re-encrypted
+//! to `mlkem768x25519`, and the final identity is pq-only. Nothing keeps
+//! writing the old format — a mixed vault is always an in-flight rekey.
 
 use std::path::PathBuf;
 
 use age::secrecy::{ExposeSecret as _, SecretString};
 
-use crate::vault::{IDENTITY_FILE, MAX_ENTRY_FILE, decrypt_entry, encrypt_to};
+use crate::vault::{IDENTITY_FILE, MAX_ENTRY_FILE, decrypt_entry_rekey, encrypt_to};
 use crate::{Error, Result, Vault};
 
 /// What a finished (or resumed) rotation did.
 #[derive(Debug)]
 pub struct RekeyReport {
-    /// `true` when the identity file already held two keys (a previous
-    /// rotation had been interrupted and this run continued it).
+    /// `true` when the identity file already held more than one key (a
+    /// previous rotation had been interrupted and this run continued it).
     pub resumed: bool,
     /// Number of entries re-encrypted.
     pub entries: usize,
@@ -37,10 +44,12 @@ impl Vault {
     ///
     /// Steps: passphrase unlock, dirty-tree check (fresh runs only — a
     /// crash mid-rotation leaves the tree dirty and must still resume),
-    /// decryptable-entry pre-check (before asking for a new passphrase),
-    /// device-source removal, then under the write lock — two-key
-    /// identity + check (fresh runs), per-entry re-encryption to the new
-    /// current key, single-key identity + check.
+    /// decryptable-entry pre-check (before asking for a new passphrase;
+    /// legacy `X25519` files are valid rekey input), device-source removal,
+    /// then under the write lock — extended identity + check when the key
+    /// set changes (fresh run, or a resumed legacy rotation gaining a pq
+    /// current), per-entry re-encryption to the new current pq key,
+    /// single-key identity + check.
     ///
     /// A single-key identity whose check file was not rewritten is a
     /// FINISHED rotation: a normal unlock heals the check, and running
@@ -83,7 +92,7 @@ impl Vault {
         for name in &names {
             let path = name.path_in(self.root());
             let bytes = self.read_file(&path, MAX_ENTRY_FILE)?;
-            if decrypt_entry(&key, &bytes, name, &path).is_err() {
+            if decrypt_entry_rekey(&key, &bytes, name, &path).is_err() {
                 failed.push(name.to_string());
             }
         }
@@ -121,20 +130,28 @@ impl Vault {
         paths.extend(names.iter().map(|n| n.path_in(self.root())));
         let entries = names.len();
         self.with_write_lock(|| {
-            let two = if resumed { key } else { key.with_new_current() };
-            if !resumed {
-                let bytes = crate::passphrase::seal_identity(&two, &new_pass)?;
+            // A resumed rotation keeps the stored key set, except a resumed
+            // legacy rotation which gains a fresh pq current first — the
+            // write format is always post-quantum. A fresh run always
+            // prepends a new pq current.
+            let (working, rewrite) = if resumed {
+                key.with_pq_current()?
+            } else {
+                (key.with_new_current(), true)
+            };
+            if rewrite {
+                let bytes = crate::passphrase::seal_identity(&working, &new_pass)?;
                 self.atomic_write(&self.root().join(IDENTITY_FILE), &bytes)?;
-                self.write_check(&two)?;
+                self.write_check(&working)?;
             }
             for name in &names {
                 let path = name.path_in(self.root());
                 let bytes = self.read_file(&path, MAX_ENTRY_FILE)?;
-                let entry = decrypt_entry(&two, &bytes, name, &path)?;
-                let encrypted = encrypt_to(&two, entry.encode(name))?;
+                let entry = decrypt_entry_rekey(&working, &bytes, name, &path)?;
+                let encrypted = encrypt_to(&working, entry.encode(name))?;
                 self.atomic_write(&path, &encrypted)?;
             }
-            let single = two.current_only();
+            let single = working.current_only();
             let bytes = crate::passphrase::seal_identity(&single, &new_pass)?;
             self.atomic_write(&self.root().join(IDENTITY_FILE), &bytes)?;
             self.write_check(&single)
@@ -171,6 +188,7 @@ mod tests {
 
     use super::*;
     use crate::passphrase::{open_identity, seal_identity};
+    use crate::vault::{CHECK_FILE, decrypt_entry, hex_sha256};
     use crate::{Entry, LocalKey, Name};
 
     const PASS: &str = "correct horse battery staple fixture";
@@ -204,21 +222,22 @@ mod tests {
         let mut reader = decryptor.decrypt(core::iter::once(scrypt_ref)).unwrap();
         let mut text = String::new();
         reader.read_to_string(&mut text).unwrap();
-        let keys: Vec<age::x25519::Identity> = text
+        let mut keys: Vec<Box<dyn age::Identity>> = Vec::new();
+        for line in text
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| l.parse().unwrap())
-            .collect();
+        {
+            if let Ok(identity) = line.parse::<age::pq::Identity>() {
+                keys.push(Box::new(identity));
+            } else {
+                keys.push(Box::new(line.parse::<age::x25519::Identity>().unwrap()));
+            }
+        }
         for n in names {
             let bytes = std::fs::read(n.path_in(v.root())).unwrap();
             let entry_decryptor = age::Decryptor::new_buffered(&bytes[..]).unwrap();
-            let refs: Vec<&dyn age::Identity> = keys
-                .iter()
-                .map(|k| {
-                    let r: &dyn age::Identity = k;
-                    r
-                })
-                .collect();
+            let refs: Vec<&dyn age::Identity> =
+                keys.iter().map(AsRef::as_ref).collect();
             entry_decryptor.decrypt(refs.into_iter()).unwrap();
         }
     }
@@ -448,8 +467,8 @@ mod tests {
     #[test]
     fn undecryptable_entry_aborts() {
         let (_d, session, _names, _) = fixture();
-        // a valid single-X25519 age file to a random foreign recipient
-        let foreign = age::x25519::Identity::generate().to_public();
+        // a valid single-recipient age file to a random foreign recipient
+        let foreign = age::pq::Identity::generate().to_public();
         let recipient: &dyn age::Recipient = &foreign;
         let encryptor = age::Encryptor::with_recipients(core::iter::once(recipient)).unwrap();
         let path = session.vault().root().join("rogue.age");
@@ -478,5 +497,139 @@ mod tests {
             "v1"
         );
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Every file holds exactly one `mlkem768x25519` stanza.
+    fn assert_pq_files(v: &Vault, names: &[Name]) {
+        for n in names {
+            let bytes = std::fs::read(n.path_in(v.root())).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("-> mlkem768x25519"), "{n}");
+            assert!(!text.contains("-> X25519"), "{n}");
+        }
+    }
+
+    /// Encrypts `plaintext` to a legacy X25519 recipient — pre-migration
+    /// fixture material; the dev-only `legacy` feature powers it.
+    fn encrypt_to_x25519(recipient: &dyn age::Recipient, plaintext: &[u8]) -> Vec<u8> {
+        let encryptor = age::Encryptor::with_recipients(core::iter::once(recipient)).unwrap();
+        let mut out = Vec::new();
+        let mut w = encryptor.wrap_output(&mut out).unwrap();
+        std::io::Write::write_all(&mut w, plaintext).unwrap();
+        w.finish().unwrap();
+        out
+    }
+
+    /// Writes the files a pre-migration `ks` produced for `identities`: an
+    /// X25519-sealed identity file, an X25519 check file and entries
+    /// alternating between the given recipients (a mid-rotation mix when
+    /// `identities` has two).
+    fn legacy_vault(v: &Vault, identities: &[age::x25519::Identity], pass: &str) -> Vec<Name> {
+        let mut text = String::from("# ks vault key\n");
+        for identity in identities {
+            text.push_str(identity.to_string().expose_secret());
+            text.push('\n');
+        }
+        let key = LocalKey::from_identity_text(&SecretString::from(text)).unwrap();
+        let sealed = seal_identity(&key, &SecretString::from(pass)).unwrap();
+        v.atomic_write(&v.root().join(IDENTITY_FILE), &sealed)
+            .unwrap();
+        let current = identities[0].to_public();
+        let check = format!(
+            "ks1 check {}\n",
+            hex_sha256(&std::fs::read(v.root().join(IDENTITY_FILE)).unwrap())
+        );
+        v.atomic_write(
+            &v.root().join(CHECK_FILE),
+            &encrypt_to_x25519(&current, check.as_bytes()),
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        for (i, (n, val)) in [("a/b", "v1"), ("c", "v2")].iter().enumerate() {
+            let name = name(n);
+            let entry = Entry::text(Zeroizing::new((*val).to_owned())).unwrap();
+            let plaintext = entry.encode(&name);
+            let recipient = identities[i % identities.len()].to_public();
+            v.atomic_write(
+                &name.path_in(v.root()),
+                &encrypt_to_x25519(&recipient, plaintext.as_slice()),
+            )
+            .unwrap();
+            names.push(name);
+        }
+        names
+    }
+
+    #[test]
+    fn legacy_vault_migrates() {
+        let (_d, session) = vault();
+        let identities = vec![age::x25519::Identity::generate()];
+        let names = legacy_vault(session.vault(), &identities, PASS);
+        // reads refuse the legacy vault — rekey is the only way in
+        let e = session
+            .vault()
+            .unlock_passphrase(&|| Ok(SecretString::from(PASS)))
+            .unwrap_err();
+        assert!(matches!(e, Error::Corrupt { .. }), "{e}");
+        let report = session
+            .vault()
+            .rekey(&SecretString::from(PASS), &|| {
+                Ok(SecretString::from(NEW_PASS))
+            })
+            .unwrap();
+        assert!(!report.resumed);
+        assert_eq!(report.entries, 2);
+        let new_key = on_disk_key(session.vault(), NEW_PASS);
+        assert_eq!(new_key.key_count(), 1);
+        assert!(!new_key.is_legacy());
+        assert_pq_files(session.vault(), &names);
+        assert!(key_reads_all(session.vault(), &new_key, &names));
+        assert!(session.vault().verify_check(&new_key));
+        let s = session
+            .vault()
+            .unlock_passphrase(&|| Ok(SecretString::from(NEW_PASS)))
+            .unwrap();
+        assert_eq!(
+            s.get(&name("a/b")).unwrap().as_text().unwrap().as_str(),
+            "v1"
+        );
+    }
+
+    #[test]
+    fn legacy_mid_rotation_resumes() {
+        // An interrupted legacy rotation `[x1, x2]` gains a pq current and
+        // finishes — the stored working set reaches three keys transiently.
+        let (_d, session) = vault();
+        let identities = vec![
+            age::x25519::Identity::generate(),
+            age::x25519::Identity::generate(),
+        ];
+        let names = legacy_vault(session.vault(), &identities, PASS);
+        let report = session
+            .vault()
+            .rekey(&SecretString::from(PASS), &|| {
+                unreachable!("no new passphrase on resume")
+            })
+            .unwrap();
+        assert!(report.resumed);
+        let new_key = on_disk_key(session.vault(), PASS);
+        assert_eq!(new_key.key_count(), 1);
+        assert!(!new_key.is_legacy());
+        assert_pq_files(session.vault(), &names);
+        assert!(key_reads_all(session.vault(), &new_key, &names));
+        assert!(session.vault().verify_check(&new_key));
+    }
+
+    #[test]
+    fn crafted_three_key_legacy_set_refused() {
+        let line = || {
+            age::x25519::Identity::generate()
+                .to_string()
+                .expose_secret()
+                .to_owned()
+        };
+        let text = SecretString::from(format!("{}\n{}\n{}", line(), line(), line()));
+        let key = LocalKey::from_identity_text(&text).unwrap();
+        assert!(key.with_pq_current().is_err());
     }
 }

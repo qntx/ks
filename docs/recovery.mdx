@@ -14,7 +14,9 @@ age -d -i /tmp/vault-identity.txt ~/.ks/github/token.age | tail -n +2
 ```
 
 The first plaintext line of an entry is `ks1 <kind> <name>` — a header
-binding the file to its path; the payload follows it. `rage` works too
+binding the file to its path; the payload follows it. Entries are
+post-quantum `mlkem768x25519` files, so `age` must be ≥ 1.4.0 for the
+identities (`AGE-SECRET-KEY-PQ-1…`) and the stanzas. `rage` works too
 (`rage -d -i`).
 
 The check file `.check.age` is self-healing: if it is missing or stale,
