@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: qntx/workflows/.github/workflows/ci-bun.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
+    uses: qntx/workflows/.github/workflows/ci-bun.yml@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
     permissions:
       contents: read
     with:
@@ -47,7 +47,7 @@ jobs:
       - run: npx --yes markdownlint-cli2@0.23.3 "*.md" "skills/**/*.md"
 
   rust:
-    uses: qntx/workflows/.github/workflows/ci-rust.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
+    uses: qntx/workflows/.github/workflows/ci-rust.yml@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
     permissions:
       contents: read
     with:
@@ -67,8 +67,8 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     steps:
-      - uses: qntx/workflows/actions/hardened-checkout@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
-      - uses: qntx/workflows/actions/setup-rust@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
+      - uses: qntx/workflows/actions/hardened-checkout@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
+      - uses: qntx/workflows/actions/setup-rust@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
       - run: cargo test --workspace --all-features --exclude ks-desktop
         if: runner.os == 'Windows'
       # ks-desktop needs WebView2 SDK headers that windows-latest lacks;
