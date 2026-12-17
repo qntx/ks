@@ -123,19 +123,26 @@ fn open_identity_text(t: &T, pass: &str) -> String {
     text
 }
 
-/// Decrypts a vault file under the identities parsed from `identity_text`.
+/// Decrypts a vault file under the identities parsed from `identity_text`
+/// (pq or, for pre-migration fixtures, X25519).
 fn decrypt_with_identity(bytes: &[u8], identity_text: &str) -> bool {
-    let keys: Vec<age::x25519::Identity> = identity_text
+    let mut keys: Vec<Box<dyn age::Identity>> = Vec::new();
+    for line in identity_text
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.parse().unwrap())
-        .collect();
+    {
+        if let Ok(identity) = line.parse::<age::pq::Identity>() {
+            keys.push(Box::new(identity));
+        } else {
+            keys.push(Box::new(line.parse::<age::x25519::Identity>().unwrap()));
+        }
+    }
     let Ok(decryptor) = age::Decryptor::new_buffered(bytes) else {
         return false;
     };
     decryptor
         .decrypt(keys.iter().map(|k| {
-            let r: &dyn age::Identity = k;
+            let r: &dyn age::Identity = k.as_ref();
             r
         }))
         .is_ok()
@@ -339,8 +346,8 @@ fn admin_rekey_undecryptable_aborts() {
     let (code, out, err) = ks(&t, &["init"], b"", Some(&t.pass));
     assert!(code == 0, "init failed: {out} {err}");
     set(&t, "a", "v");
-    // a valid single-X25519 age file to a foreign recipient
-    let foreign = age::x25519::Identity::generate().to_public();
+    // a valid single-recipient age file to a foreign recipient
+    let foreign = age::pq::Identity::generate().to_public();
     let recipient: &dyn age::Recipient = &foreign;
     let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient)).unwrap();
     let mut out = Vec::new();
@@ -367,4 +374,88 @@ fn admin_rekey_undecryptable_aborts() {
     let (code, out, _) = ks(&t, &["show", "a"], b"", Some(&t.pass));
     assert_eq!(code, 0, "{out}");
     std::fs::remove_file(t.vault.join("rogue.age")).unwrap();
+}
+
+/// Encrypts `plaintext` to `recipient` with the `age` crate alone.
+fn encrypt_to(recipient: &dyn age::Recipient, plaintext: &[u8]) -> Vec<u8> {
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient)).unwrap();
+    let mut out = Vec::new();
+    let mut w = encryptor.wrap_output(&mut out).unwrap();
+    std::io::Write::write_all(&mut w, plaintext).unwrap();
+    w.finish().unwrap();
+    out
+}
+
+/// Writes a pre-migration vault: an X25519 identity sealed under `PASS`
+/// plus X25519 check and entry files — what `ks` produced before the pq
+/// format cutover. The dev-only `legacy` feature powers the fixture;
+/// returns the legacy identity text.
+fn legacy_vault(t: &T) -> String {
+    use age::secrecy::ExposeSecret as _;
+    let identity = age::x25519::Identity::generate();
+    let text = format!("# ks vault key\n{}", identity.to_string().expose_secret());
+    let mut recip = age::scrypt::Recipient::new(age::secrecy::SecretString::from(PASS));
+    recip.set_work_factor(18);
+    std::fs::create_dir_all(&t.vault).unwrap();
+    std::fs::write(
+        t.vault.join(".identity.age"),
+        encrypt_to(&recip, text.as_bytes()),
+    )
+    .unwrap();
+    let recipient = identity.to_public();
+    std::fs::write(
+        t.vault.join(".check.age"),
+        encrypt_to(&recipient, b"ks1 check 0\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(t.vault.join("a")).unwrap();
+    std::fs::write(
+        t.vault.join("a/b.age"),
+        encrypt_to(&recipient, b"ks1 text a/b\nv1"),
+    )
+    .unwrap();
+    text
+}
+
+#[test]
+fn admin_rekey_migrates_legacy_vault() {
+    let t = mk();
+    let old_identity = legacy_vault(&t);
+    // reads refuse the legacy vault outright — rekey is the only way in
+    let (code, _, err) = ks(&t, &["show", "a/b"], b"", Some(&t.pass));
+    assert_ne!(code, 0, "a legacy vault must not unlock");
+    assert!(err.contains("rekey"), "{err}");
+    // rekey migrates every file to the pq format
+    let mut c = Command::new(assert_cmd::cargo::cargo_bin!("ks"));
+    isolate_git(&mut c, &t.gitcfg);
+    c.arg("--vault")
+        .arg(&t.vault)
+        .arg("rekey")
+        .env_remove("KS_PASSPHRASE")
+        .env("KS_PASSPHRASE_FILE", &t.pass)
+        .env("KS_NEW_PASSPHRASE_FILE", &t.new_pass)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = c.output().unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "rekey: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let (code, out, err) = ks(&t, &["show", "a/b"], b"", Some(&t.new_pass));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("v1"), "{out}");
+    // every file now holds exactly one mlkem768x25519 stanza, and the old
+    // identity decrypts nothing
+    let new_identity = open_identity_text(&t, NEW_PASS);
+    for f in ["a/b.age", ".check.age"] {
+        let bytes = std::fs::read(t.vault.join(f)).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("-> mlkem768x25519"), "{f}");
+        assert!(!text.contains("-> X25519"), "{f}");
+        assert!(decrypt_with_identity(&bytes, &new_identity), "{f}");
+        assert!(!decrypt_with_identity(&bytes, &old_identity), "{f}");
+    }
 }

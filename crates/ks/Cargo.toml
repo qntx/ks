@@ -48,6 +48,9 @@ keyring-core                 = { workspace = true, optional = true }
 windows-native-keyring-store = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Tests build legacy X25519 fixtures (pre-migration vaults); production never
+# sees the `legacy` feature because dev-dependencies do not apply to builds.
+age        = { workspace = true, features = ["legacy"] }
 proptest   = { workspace = true }
 serde_json = { workspace = true, optional = false }
 

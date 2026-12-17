@@ -48,14 +48,26 @@ still opens the old identity file (in git history, on other devices).
 
 ## `ks rekey` is the only revocation measure
 
-Requires a **different new passphrase** — a lost device keeps its git
-credentials and could open a new identity sealed with the old one. Steps:
-clean-tree check (fresh runs; an interrupted rotation resumes on a dirty
-tree), decryptability pre-check of every entry, removal of the agent and
-local device factors, then — crash-safely, under the write lock — a
-two-key identity `[K', K]`, per-entry re-encryption to `K'`, and the
-final single-key identity. After `rekey`: `ks sync` to push; on other
-devices unlock once with the new passphrase (stale device factors are
-removed automatically), re-enable Touch ID/keychain, and revoke the lost
-device's git credentials. Rekey protects only data written afterwards —
+Requires a **different new passphrase** on a fresh run — a lost device
+keeps its git credentials and could open a new identity sealed with the
+old one. Steps: clean-tree check (fresh runs; an interrupted rotation
+resumes on a dirty tree), decryptability pre-check of every entry,
+removal of the agent and local device factors, then — crash-safely,
+under the write lock — a two-key identity `[K', K]`, per-entry
+re-encryption to `K'`, and the final single-key identity. After `rekey`:
+`ks sync` to push; on other devices unlock once with the new passphrase
+(stale device factors are removed automatically), re-enable Touch
+ID/keychain, and revoke the lost device's git credentials.
+
+`rekey` is also the migration path from the pre-pq vault format: a vault
+whose identity's current key is a legacy X25519 one refuses every other
+read, and `rekey` re-encrypts it — a fresh pq current identity, every
+entry re-wrapped to `mlkem768x25519` — in one operation. A mixed vault
+only ever exists while a rekey is in flight and resumes on the next run.
+Upgrade `ks` on every device first, migrate on one of them, then
+`ks sync` — an older `ks` elsewhere can still write X25519 entries,
+which the migrated vault then refuses (see
+[recovery](./recovery#orphan-entries-after-a-rotation)).
+
+Rekey protects only data written afterwards —
 secrets it already saw must be rotated at their source.
