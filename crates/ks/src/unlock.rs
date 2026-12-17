@@ -197,6 +197,12 @@ impl Vault {
         };
         let secret = get_passphrase()?;
         let key = crate::passphrase::open_identity(bytes, &secret)?;
+        if key.is_legacy() {
+            return Err(Error::Corrupt {
+                path: IDENTITY_FILE.into(),
+                reason: "the vault uses the legacy X25519 format; run `ks rekey` to migrate",
+            });
+        }
         if !self.verify_check(&key) {
             self.with_write_lock(|| self.write_check(&key))?;
             warnings.push("check file rebuilt".to_owned());

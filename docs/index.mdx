@@ -24,14 +24,17 @@ ks sync                             # commit, rebase, push
   .check.age      "ks1 check <sha256 of .identity.age>", encrypted to R
   .lock           write lock for every mutation
   github/
-    token.age     entry: single X25519 stanza, plaintext header "ks1 text github/token"
+    token.age     entry: single mlkem768x25519 stanza, plaintext header "ks1 text github/token"
 ```
 
 Every entry is a standard age file with exactly one recipient: `R`, the
-public half of the vault key `K`. `R` is never written to disk, printed,
-or transmitted — a file forged without it is rejected before decryption.
+public half of the vault key `K` — a hybrid post-quantum ML-KEM-768 +
+X25519 `age::pq` key. `R` is never written to disk, printed, or
+transmitted — a file forged without it is rejected before decryption.
 The plaintext's first line binds the file to its path, so entries cannot
-be swapped under their names.
+be swapped under their names. Vaults written by older `ks` releases
+(single `X25519` stanza) are migrated by `ks rekey` — the only command
+that still reads them.
 
 ## Reading this documentation
 
