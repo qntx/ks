@@ -163,6 +163,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     clippy::disallowed_methods,
     reason = "tauri::generate_context! calls std::process::exit on a malformed config"
 )]
+#[allow(
+    clippy::large_stack_frames,
+    reason = "tauri::Builder::build takes the framework-owned generated Context by value"
+)]
 fn main() -> tauri::Result<()> {
     let builder = tauri::Builder::default()
         .plugin(
