@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn stanza_json_round_trip() {
         let stanza = Stanza {
-            tag: "X25519".to_owned(),
+            tag: "mlkem768x25519".to_owned(),
             args: vec!["abc".to_owned()],
             body: vec![1, 2, 3, 255],
         };

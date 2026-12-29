@@ -33,15 +33,15 @@ pub fn name(data: &[u8]) {
     let _ = Name::from_relative(Path::new(&String::from_utf8_lossy(data).into_owned()));
 }
 
-/// Parses fuzz bytes as an `age` identity file (1–2 X25519 identities).
+/// Parses fuzz bytes as an `age` identity file (1–3 pq or X25519 identities).
 pub fn identity_text(data: &[u8]) {
     let text = SecretString::from(String::from_utf8_lossy(data).into_owned());
     let _ = LocalKey::from_identity_text(&text);
 }
 
-/// Runs the single-X25519 age header check on fuzz bytes.
+/// Runs the single-recipient age header check on fuzz bytes.
 pub fn age_header(data: &[u8]) {
-    let _ = crate::header::check_single_x25519(data, Path::new("fuzz.age"));
+    let _ = crate::header::check_entry_header(data, Path::new("fuzz.age"));
 }
 
 /// Parses `git status --porcelain=v1 -z` unmerged entries.

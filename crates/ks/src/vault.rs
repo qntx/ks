@@ -243,9 +243,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Checks `.check.age` under `key`: exists, single-X25519, decrypts, and
-    /// contains exactly `ks1 check <sha256 of .identity.age>\n`. Every read
-    /// goes through [`Vault::read_file`] (symlink refusal, size cap).
+    /// Checks `.check.age` under `key`: exists, single-`mlkem768x25519`,
+    /// decrypts, and contains exactly `ks1 check <sha256 of
+    /// .identity.age>\n`. Every read goes through [`Vault::read_file`]
+    /// (symlink refusal, size cap).
     pub(crate) fn verify_check(&self, key: &dyn age::Identity) -> bool {
         self.verify_check_inner(key).unwrap_or(false)
     }
@@ -257,7 +258,7 @@ impl Vault {
         let expected = format!("ks1 check {}\n", hex_sha256(&identity_bytes));
         let check_path = self.root.join(CHECK_FILE);
         let check_bytes = self.read_file(&check_path, MAX_SMALL_FILE).ok()?;
-        header::check_single_x25519(&check_bytes, &check_path).ok()?;
+        check_pq(&check_bytes, &check_path).ok()?;
         let decryptor = age::Decryptor::new_buffered(&check_bytes[..]).ok()?;
         let identity: &dyn age::Identity = key;
         let reader = decryptor.decrypt(core::iter::once(identity)).ok()?;
@@ -421,9 +422,10 @@ pub(crate) fn encrypt_to(
     let encryptor = age::Encryptor::with_recipients(core::iter::once(recipient))
         .map_err(|_| Error::Internal("age encryption setup failed"))?;
     let mut out = Vec::new();
-    let mut writer = encryptor
-        .wrap_output(&mut out)
-        .map_err(|_| Error::Internal("age wrap failed"))?;
+    let mut writer = encryptor.wrap_output(&mut out).map_err(|e| Error::Io {
+        path: "entry file".into(),
+        source: e,
+    })?;
     writer
         .write_all(&plaintext)
         .and_then(|()| writer.finish().map(|_| ()))
@@ -434,14 +436,48 @@ pub(crate) fn encrypt_to(
     Ok(out)
 }
 
-/// Decrypts a size-checked single-X25519 entry file and decodes its plaintext.
+/// The vault entry format: one `mlkem768x25519` stanza. A legacy X25519 file
+/// is not readable — it is `ks rekey` input only.
+fn check_pq(bytes: &[u8], path: &Path) -> Result<()> {
+    match header::check_entry_header(bytes, path)? {
+        header::Format::Pq => Ok(()),
+        header::Format::Legacy => Err(Error::Corrupt {
+            path: path.to_path_buf(),
+            reason: "legacy X25519 file; run `ks rekey` to migrate the vault",
+        }),
+    }
+}
+
+/// Decrypts a size-checked single-`mlkem768x25519` entry file and decodes its
+/// plaintext.
 pub(crate) fn decrypt_entry(
     key: &dyn age::Identity,
     bytes: &[u8],
     name: &Name,
     path: &Path,
 ) -> Result<Entry> {
-    header::check_single_x25519(bytes, path)?;
+    check_pq(bytes, path)?;
+    decrypt_entry_inner(key, bytes, name, path)
+}
+
+/// Like [`decrypt_entry`] but also accepts the legacy single-`X25519` format —
+/// the input side of `ks rekey` only.
+pub(crate) fn decrypt_entry_rekey(
+    key: &dyn age::Identity,
+    bytes: &[u8],
+    name: &Name,
+    path: &Path,
+) -> Result<Entry> {
+    header::check_entry_header(bytes, path)?;
+    decrypt_entry_inner(key, bytes, name, path)
+}
+
+fn decrypt_entry_inner(
+    key: &dyn age::Identity,
+    bytes: &[u8],
+    name: &Name,
+    path: &Path,
+) -> Result<Entry> {
     let corrupt = |reason: &'static str| Error::Corrupt {
         path: path.to_path_buf(),
         reason,

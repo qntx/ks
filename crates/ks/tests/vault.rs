@@ -2,6 +2,7 @@
 //! hostile files, concurrency, and the R-never-on-disk invariant.
 
 #![allow(
+    deprecated,
     unused_crate_dependencies,
     clippy::tests_outside_test_module,
     clippy::expect_used,
@@ -15,7 +16,7 @@
     clippy::needless_collect,
     clippy::assert_is_empty,
     clippy::cast_possible_truncation,
-    reason = "integration test harness: panicking on fixture setup, terse assertions and indexing are intentional"
+    reason = "integration test harness: panicking on fixture setup, terse assertions, indexing and legacy X25519 recipients are intentional"
 )]
 
 use std::io::Write as _;
@@ -266,7 +267,7 @@ fn forgery() {
     session.set(&name("b"), &text("vb"), false).unwrap();
 
     // 1. A file encrypted to a foreign recipient -> Corrupt.
-    let foreign = age::x25519::Identity::generate().to_public();
+    let foreign = age::pq::Identity::generate().to_public();
     let foreign: &dyn age::Recipient = &foreign;
     let enc = age::Encryptor::with_recipients(std::iter::once(foreign)).unwrap();
     let mut out = Vec::new();
@@ -293,8 +294,8 @@ fn forgery() {
     ));
 
     // 3. A file with two recipients -> Corrupt.
-    let r1: &dyn age::Recipient = &age::x25519::Identity::generate().to_public();
-    let r2: &dyn age::Recipient = &age::x25519::Identity::generate().to_public();
+    let r1: &dyn age::Recipient = &age::pq::Identity::generate().to_public();
+    let r2: &dyn age::Recipient = &age::pq::Identity::generate().to_public();
     let enc = age::Encryptor::with_recipients([r1, r2].into_iter()).unwrap();
     let mut out = Vec::new();
     let mut w = enc.wrap_output(&mut out).unwrap();
@@ -412,18 +413,18 @@ fn recipient_never_on_disk() {
     let recipient = text
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .find_map(|l| l.parse::<age::x25519::Identity>().ok())
+        .find_map(|l| l.parse::<age::pq::Identity>().ok())
         .unwrap()
         .to_public()
         .to_string();
-    assert!(recipient.starts_with("age1"));
+    assert!(recipient.starts_with("age1pq"));
 
     for entry in walk(&root) {
         let bytes = std::fs::read(&entry).unwrap();
         let content = String::from_utf8_lossy(&bytes);
         assert!(!content.contains(&recipient), "{} leaks R", entry.display());
         assert!(
-            !content.contains("AGE-SECRET-KEY-1"),
+            !content.contains("AGE-SECRET-KEY-PQ-1") && !content.contains("AGE-SECRET-KEY-1"),
             "{} leaks K",
             entry.display()
         );

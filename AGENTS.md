@@ -19,9 +19,10 @@
 - Secret material lives in `Zeroizing`/`age::secrecy` types and is redacted
   from `Debug`. The vault recipient `R` is never written to disk, printed, or
   sent over the agent protocol.
-- Every vault entry file has exactly one `X25519` recipient stanza; production
-  code does not panic — no `unwrap`, `expect`, indexing panics, or `panic!`
-  outside tests.
+- Every vault entry file has exactly one `mlkem768x25519` (hybrid ML-KEM-768 +
+  X25519) recipient stanza; legacy single-`X25519` files are `ks rekey` input
+  only. Production code does not panic — no `unwrap`, `expect`, indexing
+  panics, or `panic!` outside tests.
 - Dependencies are declared once in `[workspace.dependencies]`; new or updated
   dependencies must be released for at least 7 days
   and `signer`, which are pinned with `=` requirements.
