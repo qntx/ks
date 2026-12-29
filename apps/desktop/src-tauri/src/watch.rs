@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use notify::RecursiveMode;
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 use sha2::Digest as _;
 use tauri::Emitter as _;
 
@@ -41,16 +41,23 @@ fn on_events<RT: tauri::Runtime>(
     identity: &Path,
     identity_hash: &[u8],
 ) {
-    let Ok(events) = res else {
-        return;
-    };
-    if events.iter().any(|e| relevant(&e.path)) {
-        drop(app.emit("entries-changed", EntriesChanged));
-    }
-    let identity_changed = events.iter().any(|e| e.path == identity)
-        && sha(identity).as_deref() != Some(identity_hash);
-    if identity_changed {
-        lock_now(state, Reason::KeyChanged);
+    let identity_changed = || sha(identity).as_deref() != Some(identity_hash);
+    match res {
+        Ok(DebouncedEventBatch::Events(events)) => {
+            if events.iter().any(|e| relevant(&e.path)) {
+                drop(app.emit("entries-changed", EntriesChanged));
+            }
+            if events.iter().any(|e| e.path == identity) && identity_changed() {
+                lock_now(state, Reason::KeyChanged);
+            }
+        }
+        Ok(DebouncedEventBatch::Rescan) => {
+            drop(app.emit("entries-changed", EntriesChanged));
+            if identity_changed() {
+                lock_now(state, Reason::KeyChanged);
+            }
+        }
+        Ok(_) | Err(_) => {}
     }
 }
 
