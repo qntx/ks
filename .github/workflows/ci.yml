@@ -68,7 +68,7 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: qntx/workflows/actions/hardened-checkout@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
-      - uses: qntx/workflows/actions/setup-rust@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
+      - uses: qntx/workflows/actions/setup-rust@735699cf6f3b4c95cd47068a17ae4e3d13e71a6d # v4.1.1
       - run: cargo test --workspace --all-features --exclude ks-desktop
         if: runner.os == 'Windows'
       # ks-desktop needs WebView2 SDK headers that windows-latest lacks;
