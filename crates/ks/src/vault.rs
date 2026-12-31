@@ -372,27 +372,6 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod write_atomic_tests {
-    #![allow(clippy::unwrap_used, reason = "test fixture setup may panic")]
-
-    /// Local state (Touch ID blobs) lives outside every vault; the plain
-    /// atomic write must work there, unlike `Vault::atomic_write`.
-    #[test]
-    fn write_atomic_outside_any_vault() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state").join("touchid.age");
-        super::write_atomic(&path, b"blob").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"blob", "content differs");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "state file must be private");
-        }
-    }
-}
-
 fn io_or_notfound(path: &Path, e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         Error::NotFound(path.display().to_string())
@@ -717,5 +696,26 @@ impl Session {
     #[must_use]
     pub const fn vault(&self) -> &Vault {
         &self.vault
+    }
+}
+
+#[cfg(test)]
+mod write_atomic_tests {
+    #![allow(clippy::unwrap_used, reason = "test fixture setup may panic")]
+
+    /// Local state (Touch ID blobs) lives outside every vault; the plain
+    /// atomic write must work there, unlike `Vault::atomic_write`.
+    #[test]
+    fn write_atomic_outside_any_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("touchid.age");
+        super::write_atomic(&path, b"blob").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"blob", "content differs");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "state file must be private");
+        }
     }
 }
