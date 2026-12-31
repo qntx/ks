@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   publish:
-    uses: qntx/workflows/.github/workflows/publish-crates.yml@17df48621f924b8405a6b105e1cbe335563f37b6 # v3.1.0
+    uses: qntx/workflows/.github/workflows/publish-crates.yml@f87ba79edac9347b24d5f5eae22d7605ed813be8 # v4.1.6
     permissions:
       contents: read
     with:
